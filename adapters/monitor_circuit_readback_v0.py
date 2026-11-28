@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -183,6 +184,50 @@ def assess_return_loop(assignment: dict, packet: dict, properties: dict, *,
     return "substantive_readback_candidate"
 
 
+def _retained_path(root: Path, name: str) -> Path:
+    """Resolve a relative input within the caller's stable evidence directory."""
+    _require(isinstance(name, str) and bool(name) and not Path(name).is_absolute(),
+             "unsafe_path", "Expected a relative retained path")
+    try:
+        path = (root / name).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ReadbackError("unsafe_path", "Cannot resolve retained path") from exc
+    _require(path.is_relative_to(root), "unsafe_path", "Retained path escapes evidence root")
+    return path
+
+
+def _read_retained(path: Path, name: str) -> bytes:
+    """Read a resolved, contained regular file; caller must use _retained_path."""
+    _require(path.is_file(), "source_unavailable", f"Retained file missing or not regular: {name}")
+    return path.read_bytes()
+
+
+def _strict_json(raw: bytes) -> Any:
+    """Reject ambiguous keys at any depth and nonfinite JSON numbers."""
+    def unique_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            _require(key not in value, "duplicate_json_key", "Duplicate JSON object key")
+            value[key] = item
+        return value
+
+    def reject_constant(_):
+        raise ReadbackError("nonfinite_json_number", "Nonfinite JSON number")
+
+    def finite_float(value):
+        number = float(value)
+        _require(math.isfinite(number), "nonfinite_json_number", "Nonfinite JSON number")
+        return number
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique_pairs,
+                          parse_constant=reject_constant, parse_float=finite_float)
+    except ReadbackError:
+        raise
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise ReadbackError("unreadable_bundle", "Malformed evidence JSON") from exc
+
+
 def verify_files(base: Path, entries: list[dict]) -> dict[str, str]:
     """Read exact retained bytes. Never follow a path outside the evidence root."""
     root = base.resolve()
@@ -193,14 +238,10 @@ def verify_files(base: Path, entries: list[dict]) -> dict[str, str]:
     for item in entries:
         _require(isinstance(item, dict), "invalid_manifest", "Entry must be an object")
         name, ref = item.get("path"), item.get("ref")
-        _require(isinstance(name, str) and bool(name) and not Path(name).is_absolute(),
-                 "unsafe_path", "Expected a relative retained path")
-        path = (root / name).resolve()
-        _require(path.is_relative_to(root), "unsafe_path", "Retained path escapes evidence root")
+        path = _retained_path(root, name)
         _require(path not in paths and isinstance(ref, str) and bool(ref) and ref not in refs,
                  "duplicate_manifest_identity", "Duplicate path or reference")
-        _require(path.is_file(), "source_unavailable", f"Retained file missing: {name}")
-        raw = path.read_bytes()
+        raw = _read_retained(path, name)
         sha = hashlib.sha256(raw).hexdigest()
         _require(sha == item.get("sha256"), "bytes_changed", f"Retained bytes changed: {name}")
         _require(type(item.get("size_bytes")) is int and len(raw) == item["size_bytes"],
@@ -270,11 +311,21 @@ def verify_return_identity(binding: dict, assignment: dict, returned: dict, rout
 
 
 def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]] | None = None) -> dict:
-    """Read an evaluation directory; write nothing, contact no external service."""
+    """Read an evaluation directory; write nothing, contact no external service.
+
+    The caller must provide a stable/private directory without concurrent path
+    mutation. Resolve-then-open checks are not race-safe filesystem confinement.
+    The manifest is checked for containment but cannot authenticate itself.
+    """
+    base = base.resolve()
+
     def read(name):
-        raw = (base / name).read_bytes()
+        raw = _read_retained(_retained_path(base, name), name)
         read_hashes[name] = hashlib.sha256(raw).hexdigest()
-        return json.loads(raw)
+        return _strict_json(raw)
+
+    def present(name):
+        return _retained_path(base, name).exists()
     read_hashes: dict[str, str] = {}
     context = read("readback-context.json")
     _require(isinstance(context, dict), "invalid_context", "Readback context must be an object")
@@ -296,7 +347,7 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
     hashes = verify_files(base, entries)
     consumed = {"readback-context.json", "assignment.json", "phase-packet.json",
                 "tracker-properties.json", "evidence-return.json"}
-    if (base / "signal.json").exists():
+    if present("signal.json"):
         consumed.update({"signal.json", "routing.json", "tool-binding-reviewed.json",
                          "tool-binding-presented.json"})
     _require(consumed <= set(hashes), "missing_manifest", "A checked input is not byte-bound")
@@ -305,8 +356,8 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
              "missing_evidence", "Authorization reference has no retained evidence")
     _require(packet["readback_evidence_reference"] in refs,
              "missing_evidence", "Readback reference has no retained evidence")
-    signal = read("signal.json") if (base / "signal.json").exists() else None
-    routing = read("routing.json") if (base / "routing.json").exists() else None
+    signal = read("signal.json") if present("signal.json") else None
+    routing = read("routing.json") if present("routing.json") else None
     returned = read("evidence-return.json")
     verify_monitor_return(signal, routing, returned, assignment, refs)
     verify_return_identity(context.get("return_binding"), assignment, returned, routing)
