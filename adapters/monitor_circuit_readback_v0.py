@@ -10,13 +10,32 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+
+if __package__ is None:
+    # Direct script execution adds only the adapters directory to sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from validators.tyme_work_surface_orientation_v0 import _validate_rfc3339_datetime
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
+FORMAT_CHECKER = FormatChecker(formats=())
+SOURCE_OUTCOMES = {
+    "available": ("completed", "blocked_authorization", "failed"),
+    "failed": ("failed",),
+    "unavailable": ("source_unavailable",),
+}
+TERMINAL_RESULTS = {
+    "substantive_readback_candidate": "material_signal",
+    "no_substantive_candidate": "no_material_change",
+    "failed": "failed",
+    "source_unavailable": "failed",
+}
 PHASE_FIELDS = {
     "contract_version": "Contract Version",
     "original_execution_outcome": "Original Execution Outcome",
@@ -45,21 +64,33 @@ def _require(ok: bool, code: str, detail: str) -> None:
         raise ReadbackError(code, detail)
 
 
-def _time(value: Any) -> datetime:
-    _require(isinstance(value, str), "invalid_time", "Timestamp must be a string")
+@FORMAT_CHECKER.checks("date-time", raises=ValidationError)
+def _check_datetime(value: Any) -> bool:
+    # The schema's type validator handles non-string instances.
+    if isinstance(value, str):
+        _validate_rfc3339_datetime(value)
+    return True
+
+
+def _time(value: Any) -> tuple[datetime, str]:
     try:
-        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ReadbackError("invalid_time", "Timestamp is not ISO-8601") from exc
-    _require(result.tzinfo is not None, "invalid_time", "Timestamp needs an offset")
-    return result.astimezone(timezone.utc)
+        _validate_rfc3339_datetime(value)
+        normalized = value.replace("t", "T")
+        if normalized.endswith(("Z", "z")):
+            normalized = normalized[:-1] + "+00:00"
+        whole_seconds, _, fraction = normalized[:-6].partition(".")
+        utc = datetime.fromisoformat(whole_seconds + normalized[-6:]).astimezone(timezone.utc)
+    except (ValidationError, ValueError, OverflowError) as exc:
+        raise ReadbackError("invalid_time", "Expected an RFC 3339 timestamp representable in UTC") from exc
+    # Preserve the full fractional ordering without rounding to datetime's microseconds.
+    return utc, fraction.rstrip("0")
 
 
 def _digest(value: Any) -> str:
     try:
         data = json.dumps(value, sort_keys=True, separators=(",", ":"),
                           ensure_ascii=False, allow_nan=False).encode()
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise ReadbackError("invalid_binding", "Snapshot is not canonical JSON") from exc
     return hashlib.sha256(data).hexdigest()
 
@@ -120,7 +151,7 @@ def assess_return_loop(assignment: dict, packet: dict, properties: dict, *,
     identity = (assignment["assignment_id"], assignment["assignment_version"])
     if identity in (processed or set()):
         return "duplicate_skipped"
-    if source_status not in ("available", "failed", "unavailable"):
+    if not isinstance(source_status, str) or source_status not in SOURCE_OUTCOMES:
         return "unknown"
     if not isinstance(comparison_context, dict):
         return "unknown"
@@ -153,13 +184,12 @@ def assess_return_loop(assignment: dict, packet: dict, properties: dict, *,
             return "state_conflict"
     if any(packet[k] is None for k in READY_FIELDS):
         return "unknown"
-    if packet["original_execution_outcome"] not in ("completed", "blocked_authorization", "source_unavailable", "failed"):
+    outcome = packet["original_execution_outcome"]
+    if outcome not in ("completed", "blocked_authorization", "source_unavailable", "failed"):
         return "unknown"
     if not isinstance(packet["readback_evidence_reference"], str) or not packet["readback_evidence_reference"].strip():
         return "unknown"
-    if source_status == "failed" and packet["original_execution_outcome"] != "failed":
-        return "state_conflict"
-    if source_status == "unavailable" and packet["original_execution_outcome"] != "source_unavailable":
+    if outcome not in SOURCE_OUTCOMES[source_status]:
         return "state_conflict"
     original = packet["original_execution_handoff_ready"]
     recovery = packet["recovery_pair_handoff_ready"]
@@ -167,7 +197,7 @@ def assess_return_loop(assignment: dict, packet: dict, properties: dict, *,
     promotion = packet["promotion_ready"]
     if promotion and not candidate:
         return "state_conflict"
-    if candidate and (not original or packet["original_execution_outcome"] != "completed"):
+    if candidate and (not original or outcome != "completed"):
         return "state_conflict"
     if recovery and not original and not candidate and not promotion:
         if not isinstance(packet["recovery_mode"], str) or packet["recovery_mode"] in ("", "none"):
@@ -177,21 +207,25 @@ def assess_return_loop(assignment: dict, packet: dict, properties: dict, *,
         except ReadbackError:
             return "unknown"
         return "recovery_only"
-    if packet["original_execution_outcome"] in ("blocked_authorization", "source_unavailable", "failed"):
-        return packet["original_execution_outcome"]
+    if outcome != "completed":
+        return outcome
     if not candidate:
         return "no_substantive_candidate"
     return "substantive_readback_candidate"
+
+
+def _resolve_path(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ReadbackError("unsafe_path", "Cannot resolve retained path") from exc
 
 
 def _retained_path(root: Path, name: str) -> Path:
     """Resolve a relative input within the caller's stable evidence directory."""
     _require(isinstance(name, str) and bool(name) and not Path(name).is_absolute(),
              "unsafe_path", "Expected a relative retained path")
-    try:
-        path = (root / name).resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ReadbackError("unsafe_path", "Cannot resolve retained path") from exc
+    path = _resolve_path(root / name)
     _require(path.is_relative_to(root), "unsafe_path", "Retained path escapes evidence root")
     return path
 
@@ -230,7 +264,7 @@ def _strict_json(raw: bytes) -> Any:
 
 def verify_files(base: Path, entries: list[dict]) -> dict[str, str]:
     """Read exact retained bytes. Never follow a path outside the evidence root."""
-    root = base.resolve()
+    root = _resolve_path(base)
     _require(isinstance(entries, list) and bool(entries), "missing_manifest", "No retained files")
     hashes: dict[str, str] = {}
     refs: set[str] = set()
@@ -254,9 +288,10 @@ def verify_files(base: Path, entries: list[dict]) -> dict[str, str]:
 
 def _validate(name: str, value: dict) -> None:
     validator = Draft202012Validator(json.loads((SCHEMAS / name).read_text()),
-                                    format_checker=FormatChecker())
-    errors = sorted(validator.iter_errors(value), key=lambda e: str(list(e.path)))
-    _require(not errors, "contract_invalid", name + (": " + errors[0].message if errors else ""))
+                                    format_checker=FORMAT_CHECKER)
+    error = next(validator.iter_errors(value), None)
+    if error is not None:
+        raise ReadbackError("contract_invalid", f"{name}: invalid {error.validator} at {error.json_path}")
 
 
 def verify_monitor_return(signal: dict | None, routing: dict | None, returned: dict,
@@ -288,6 +323,8 @@ def verify_monitor_return(signal: dict | None, routing: dict | None, returned: d
              "scope_expanded", "Signal uses a source outside the assignment")
     _require(set(returned["source_refs"]) == set(signal["source_refs"]),
              "lineage_mismatch", "Return lost or changed source lineage")
+    _require(set(signal["contradiction_refs"]) <= retained_refs,
+             "missing_evidence", "Unretained contradiction_refs")
     for value in (signal, routing, returned):
         for key in ("source_refs", "evidence_refs", "transform_refs", "error_refs"):
             _require(set(value.get(key, [])) <= retained_refs,
@@ -317,7 +354,7 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
     mutation. Resolve-then-open checks are not race-safe filesystem confinement.
     The manifest is checked for containment but cannot authenticate itself.
     """
-    base = base.resolve()
+    base = _resolve_path(base)
 
     def read(name):
         raw = _read_retained(_retained_path(base, name), name)
@@ -340,7 +377,7 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
               "live_office_adoption": "not_established_by_this_check",
               "authorization_authenticity": "external_observation_required",
               "independent_runtime_completion": "not_established_by_this_check"}
-    if disposition not in ("substantive_readback_candidate", "no_substantive_candidate", "failed", "source_unavailable"):
+    if disposition not in TERMINAL_RESULTS:
         report["packet_consistency"] = "not_checked"
         return report
     entries = read("file-manifest.json")
@@ -368,11 +405,7 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
     if assignment["expires_at"] != "standing":
         _require(_time(returned["completed_at"]) < _time(assignment["expires_at"]),
                  "invalid_execution_interval", "Current return completed after authorization expiry")
-    if disposition in ("failed", "source_unavailable"):
-        _require(returned["result"] == "failed", "false_completion", "Failed observation needs a failed return")
-    if disposition == "no_substantive_candidate":
-        _require(returned["result"] == "no_material_change", "false_completion", "Null observation needs a null return")
-    _require((disposition == "substantive_readback_candidate") == (returned["result"] == "material_signal"),
+    _require(returned["result"] == TERMINAL_RESULTS[disposition],
              "false_completion", "Readiness and terminal outcome disagree")
     if returned["result"] == "material_signal":
         presented = read("tool-binding-presented.json")
@@ -380,7 +413,10 @@ def check_bundle(base: Path, *, observed_at: str, processed: set[tuple[str, str]
         entries_by_ref = {entry["ref"]: entry for entry in entries}
         for field, context_key in (("implementation_sha256", "tool_implementation_ref"),
                                    ("schema_sha256", "tool_schema_ref")):
-            entry = entries_by_ref.get(context.get(context_key))
+            reference = context.get(context_key)
+            _require(isinstance(reference, str) and bool(reference),
+                     "tool_bytes_unbound", f"Expected a retained reference for {context_key}")
+            entry = entries_by_ref.get(reference)
             _require(entry is not None and entry["sha256"] == presented[field],
                      "tool_bytes_unbound", f"Presented {field} is not bound to retained bytes")
     _require(all(read_hashes[name] == hashes.get(name) for name in read_hashes
@@ -397,11 +433,13 @@ def main() -> int:
     args = parser.parse_args()
     try:
         report = check_bundle(args.bundle, observed_at=args.observed_at)
+        report.setdefault("institutional_effect", "none")
         print(json.dumps(report, indent=2))
         return 0 if report.get("packet_consistency") == "pass" else 2
-    except (ReadbackError, OSError, json.JSONDecodeError) as exc:
+    except (ReadbackError, OSError, json.JSONDecodeError, RecursionError) as exc:
+        detail = str(exc)[:240] if isinstance(exc, ReadbackError) else "Unable to read or validate evidence"
         print(json.dumps({"packet_consistency": "failed", "error_code": getattr(exc, "code", "unreadable_bundle"),
-                          "detail": str(exc), "institutional_effect": "none"}, indent=2))
+                          "detail": detail, "institutional_effect": "none"}, indent=2))
         return 1
 
 

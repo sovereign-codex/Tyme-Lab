@@ -49,15 +49,20 @@ in the separately retained operational evidence packet, not this repository.
 
 ## Run
 
-From the repository root, with Python 3.10+ and `jsonschema` installed:
+Run from the repository root with Python 3.10+ and `jsonschema` installed. The
+adapter explicitly registers the repository's
+[`validators/tyme_work_surface_orientation_v0.py`](../../validators/tyme_work_surface_orientation_v0.py)
+RFC 3339 validator for the existing schemas' `date-time` fields. This checker
+does not depend on optional `jsonschema` format packages.
 
 ```sh
 python -m unittest discover -s tests -p 'test_monitor_circuit_readback_v0.py' -v
+python -m unittest discover -s tests -p 'test_monitor_circuit_readback_consistency.py' -v
 python -m adapters.monitor_circuit_readback_v0 /path/to/retained-bundle --observed-at 2026-11-20T22:30:00Z
 ```
 
-The existing monitor-participation workflow runs both its schema tests and the
-new unittest suite with read-only repository permissions. The adapter performs
+The monitor-participation workflow runs the schema and readback test suites with
+read-only repository permissions. The adapter performs
 no network requests, provider calls, writes, receipt creation, workflow
 dispatch, promotion, or deployment.
 
@@ -69,9 +74,18 @@ CLI exit codes:
 | `1` | Evidence was invalid, unavailable, changed, or inconsistent. |
 | `2` | A gate stopped reliance before terminal evidence validation, such as unknown state, duplicate identity, blocked authorization, or recovery-only state. |
 
+All CLI evidence reports carry `institutional_effect: none`. Exit 1 responses
+add a stable `error_code` and a detail capped at 240 characters. Reports for
+early gates still use exit 2.
+
 `--observed-at` is an explicit observation time supplied by the caller. It is
 not an authenticated clock. Replaying an old observation time can reproduce an
 old assessment, but cannot renew expired authority or authorize a current run.
+Timestamps used for instant comparisons must be RFC 3339 values representable
+in UTC by Python's `datetime`. They reject leap seconds and values outside
+Python's UTC calendar range. Fractional ordering is preserved beyond
+microsecond precision. The signal's research observation is schema-validated
+and accepts genuine leap seconds recognized by the shared validator.
 
 ## Retained input files
 
@@ -100,9 +114,16 @@ The manifest contains entries of this form:
 
 Every consumed input except the manifest itself must be in the manifest. The
 authorization reference, phase readback reference, and every source, transform,
-error, and evidence reference used by the return chain must resolve to retained
-files. Missing bytes, mismatched digests or lengths, duplicate references,
-duplicate resolved paths, and paths escaping the evidence root are rejected.
+error, evidence, and signal contradiction reference used by the return chain
+must resolve to retained files. Missing bytes, mismatched digests or lengths,
+duplicate references, duplicate resolved paths, and paths escaping the evidence
+root are rejected.
+
+Supply a stable, private directory with the complete retained bytes and keep it
+unchanged throughout the check. Containment and regular-file checks happen
+before file opens. This sequence cannot confine reads against concurrent path
+or file replacement. It assumes the caller controls access to the directory
+and bounds the retained input size for the local review.
 
 The manifest cannot authenticate itself. Preserve its digest in a separately
 retrieved record or commit if an external anchor is needed. A retained source
@@ -189,18 +210,26 @@ matching context and contract versions allow disagreement between corresponding
 phase fields to produce `state_conflict`. These context labels remain supplied
 evidence, not independent provider authentication.
 
-This bounded adapter supports the original outcomes `completed`,
-`blocked_authorization`, `source_unavailable`, and `failed`. Other values,
-including `in_progress`, remain unknown here; this does not redefine the broader
-institutional contract.
+This adapter checks the source state, original execution outcome, and
+terminal return against the following matrix. Other source states or original
+outcomes produce `unknown`. Recognized source/outcome combinations absent
+from the matrix produce `state_conflict`. A mismatched terminal return fails
+with `false_completion` once its schema, identity, and validity checks pass.
 
-| Observed state | Result of this check |
-| --- | --- |
-| Original blocked, later recovery ready, candidate/promotion false | `recovery_only`; the original state is preserved and no terminal substantive pass is emitted. |
-| Completed original, candidate ready, retained material signal and result | `substantive_readback_candidate`, subject to all schema, identity, scope, byte, and binding checks. |
-| Completed original, candidate false, valid null return | `no_substantive_candidate` with `no_material_change`. |
-| Failed/unavailable original and valid failed return | Explicit failure disposition with `evidence_return_result: failed`. It cannot be relabelled as null or success. |
-| Promotion true without a candidate, or candidate true without a completed ready original | `state_conflict`. |
+| Source state | Original execution outcome | Required terminal result | Classification |
+| --- | --- | --- | --- |
+| `available` | `completed`, candidate ready | `material_signal` | `substantive_readback_candidate` |
+| `available` | `completed`, candidate false | `no_material_change` | `no_substantive_candidate` |
+| `available` | `blocked_authorization` | Gate only | `blocked_authorization` |
+| `available` or `failed` | `failed` | `failed` | `failed` |
+| `unavailable` | `source_unavailable` | `failed` | `source_unavailable` |
+
+The authorization and duplicate gates precede the matrix. An otherwise
+consistent phase with a qualified later recovery, false original handoff
+readiness, and false candidate and promotion readiness returns `recovery_only`
+before terminal validation and preserves the original outcome. Promotion
+without a candidate or a candidate without a completed, ready original
+produces `state_conflict`.
 
 A null monitor return means a valid assigned inspection found no material
 signal. It is distinct from intake `no_qualifying_intake`, which requires
