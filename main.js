@@ -32,8 +32,8 @@ import { TymeLedger } from "./tyme/ledger.js";
 import { runMetaDebug } from "./tyme/metaDebug.js";
 
 /* Phase Five / Six imports (non-invasive) */
-import { spawnArbitersFromPolicy } from "./tyme/spawnArbitersFromPolicy.js";
-import { runPhaseSixResolution } from "./tyme/phaseSixResolution.js";
+import { spawnArbitersFromPolicy } from "./tyme/arbitration/spawnArbitersFromPolicy.js";
+import { runPhaseSixResolution } from "./tyme/phase6Resolver.js";
 
 /* UI */
 import { renderProbeList } from "./ui/renderProbeList.js";
@@ -59,8 +59,9 @@ const btnClearLedger     = document.getElementById("btn-clear-ledger");
    AUTHORITATIVE STATE
    ============================================================ */
 
-let ledger          = new TymeLedger();
-let selectedProbeId = null;
+// Keep the browser's synthetic session separate from the historical ledger.
+const ledger        = new TymeLedger({ storageKey: "TYME_LAB_MOCK_LEDGER_V1" });
+let selectedProbeId = ledger.exportSnapshot().state.selected_probe_id;
 let lastMetaReport  = null;
 
 /* Append-only console */
@@ -283,6 +284,7 @@ function runMockProbesPhase3() {
     logInfo(`${avot.avot_id} → ${status}`);
     selectedProbeId = probeId;
   }
+  ledger.selectProbe(selectedProbeId);
 
   runMetaDiagnostics();
   refreshUI();
@@ -296,7 +298,7 @@ function onSelectProbe(probeId) {
 }
 
 function clearSession() {
-  ledger = new TymeLedger();
+  ledger.clear();
   selectedProbeId = null;
   lastMetaReport = null;
   consoleBuffer.length = 0;

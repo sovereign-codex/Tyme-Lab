@@ -65,27 +65,29 @@
 
   </div>
 
+  <p id="avot-status" role="status"></p>
 </div>
 
 <script>
 async function invokeAVOT(name, action) {
+  const status = document.getElementById("avot-status");
   const payload = {
     text: `avot.${name}.${action}()`
   };
 
   try {
-    await fetch("/cms/execute", {
+    const response = await fetch("/cms/execute", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
 
-    const card = document.querySelector(`.avot-card[data-avot="${name}"]`);
-    if (!card) return;
-    card.classList.add("pulse");
-    setTimeout(() => card.classList.remove("pulse"), 800);
-  } catch (e) {
-    console.warn("AVOT invocation error", e);
+    const result = await response.json();
+    status.textContent = response.ok && result.mode === "blocked" && result.error
+      ? `Blocked. ${result.error}`
+      : "CMS status unavailable. No execution confirmed.";
+  } catch {
+    status.textContent = "CMS status unavailable. No execution confirmed.";
   }
 }
 </script>
