@@ -294,6 +294,7 @@ def execute(raw: str) -> CMSExecutionResult:
     """
     notes = {
         "authority_effect": "none",
+        "institutional_effect": "none",
         "mutation": "not_performed",
         "executor": "unavailable",
     }
@@ -304,6 +305,7 @@ def execute(raw: str) -> CMSExecutionResult:
                 "status": "blocked",
                 "reason": "INVALID_CMS_INPUT",
                 "authority_effect": "none",
+                "institutional_effect": "none",
             },
             error="CMS input must be text; no action performed.",
             notes=notes,
@@ -326,6 +328,7 @@ def execute(raw: str) -> CMSExecutionResult:
                 "status": "blocked",
                 "reason": "CMS_EXECUTOR_UNAVAILABLE",
                 "authority_effect": "none",
+                "institutional_effect": "none",
             },
             error="CMS execution is not configured; no action performed.",
             notes=notes,

@@ -63,6 +63,48 @@ class CMSFailClosedTests(unittest.TestCase):
                 mocked.assert_not_called()
 
 
+class CMSHTTPBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from httpx import ASGITransport, AsyncClient
+        from backend.cms_api import app
+
+        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def test_existing_cms_route_is_exposed_without_legacy_runtime_routes(self):
+        with patch.object(cms_bindings, "run_plan", side_effect=AssertionError("run_plan")) as plan:
+            response = await self.client.post("/cms/execute", json={
+                "text": "tyme.orchestrate(24)", "authorized": True,
+            })
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(set(data), {"mode", "canonical", "parsed", "result", "error", "notes"})
+        self.assertEqual(data["mode"], "blocked")
+        self.assertEqual(data["result"]["reason"], "CMS_EXECUTOR_UNAVAILABLE")
+        self.assertEqual(data["result"]["institutional_effect"], "none")
+        self.assertEqual(data["notes"]["mutation"], "not_performed")
+        schema = await self.client.get("/openapi.json")
+        self.assertEqual(set(schema.json()["paths"]), {"/cms/execute"})
+        plan.assert_not_called()
+
+    async def test_non_cms_text_and_invalid_request_keep_distinct_outcomes(self):
+        conversation = await self.client.post("/cms/execute", json={"text": "hello TYME"})
+        self.assertEqual(conversation.status_code, 200)
+        self.assertEqual(conversation.json()["mode"], "unknown")
+        self.assertEqual(conversation.json()["notes"]["institutional_effect"], "none")
+        malformed = await self.client.post("/cms/execute", json={"text": 24})
+        self.assertEqual(malformed.status_code, 422)
+
+    async def test_avot_consumes_block_without_narrative_fallback(self):
+        from src.agents.avot_tyme import AVOTTyme
+
+        agent = AVOTTyme()
+        response = agent.respond("tyme.orchestrate(24)")
+        self.assertIn("[cms|blocked]", response)
+        self.assertEqual(agent.context.last_result["reason"], "CMS_EXECUTOR_UNAVAILABLE")
+        self.assertEqual(agent.context.last_result["institutional_effect"], "none")
+
+
 class BrowserImportIntegrityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

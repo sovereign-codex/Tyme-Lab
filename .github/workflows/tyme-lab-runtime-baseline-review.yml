@@ -5,6 +5,9 @@ on:
     paths:
       - 'main.js'
       - 'backend/cms_bindings.py'
+      - 'backend/cms_api.py'
+      - 'backend/main.py'
+      - 'scrolls/avots.html'
       - 'tests/test_tyme_runtime_baseline_fail_closed.py'
       - '.github/workflows/tyme-lab-runtime-baseline-review.yml'
 
@@ -19,6 +22,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install isolated CMS contract test dependencies
+        run: python3 -m pip install fastapi httpx
       - name: Run bounded Python contract tests
         run: python3 -m unittest discover -s tests -p 'test_tyme_runtime_baseline_fail_closed.py' -v
       - name: Parse browser entrypoint (no execution)
