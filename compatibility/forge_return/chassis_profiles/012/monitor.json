@@ -1,0 +1,13 @@
+{
+  "historical_lock_blob": "f34226409356fe4cd2318def4bff22c4d4a00628",
+  "integrated_baseline": "acae83500c5f51b31ec8c6cb888b56ca4c84ed13",
+  "lab_files": {
+    "adapters/monitor_circuit_readback_v0.py": "484aa236897c64178b7dd912f5c18136c49f9a55",
+    "schemas/evidence-return.v0.1.schema.json": "b0caf857eb41da87981e60ba5cd5c16e4626ab5e",
+    "schemas/routing-decision.v0.1.schema.json": "cfd75c3d884de598e8180532f57f256b76a6396b",
+    "schemas/signal-packet.v0.1.schema.json": "ec286e01a9457fd82859bb87426db34a688214d5",
+    "tests/test_monitor_circuit_readback_v0.py": "e35587a0add2854c1d54cc5adb99616bef2d18ee",
+    "validators/tyme_work_surface_orientation_v0.py": "d80bd1465e07ccc8e3f4c0fa721a984978947ae7"
+  },
+  "profile_version": "forge-chassis/012"
+}

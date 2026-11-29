@@ -28,6 +28,8 @@ HERE = Path(__file__).resolve().parent
 LAB = HERE.parents[1]
 sys.dont_write_bytecode = True
 LOCK_BLOB = "f34226409356fe4cd2318def4bff22c4d4a00628"
+MONITOR_PROFILE = "forge-chassis/012"
+MONITOR_PROFILE_SHA256 = "46c3663e12d2f98502b4f6c59d683c5bc0bbdcadb2937721c72f46f63a8a89d1"
 ARCHIVIST_COMMIT = "4a6ab60069e4d5adea8e29a98670bd90f1536353"
 ARCHIVIST_FILES = {
     "python/avot_chassis/avot_base.py": "f74c917df174addbba31d2c30b1d17266edc49de",
@@ -106,8 +108,18 @@ def source_lock():
     return json.loads(raw)
 
 
-def monitor_module():
-    for path, expected in source_lock()["lab"]["files"].items():
+def monitor_module(profile=None):
+    historical_lock = source_lock()
+    pins = historical_lock["lab"]["files"]
+    if profile is not None:
+        require(profile == MONITOR_PROFILE, "unknown_monitor_profile")
+        raw = (HERE / "chassis_profiles/012/monitor.json").read_bytes()
+        require(sha256(raw) == MONITOR_PROFILE_SHA256, "monitor_profile_drift")
+        document = json.loads(raw)
+        require(document["profile_version"] == profile and document["historical_lock_blob"] == LOCK_BLOB,
+                "monitor_profile_lineage")
+        pins = document["lab_files"]
+    for path, expected in pins.items():
         locked_source(LAB, path, expected)
     sys.path.insert(0, str(LAB))
     module = importlib.import_module("adapters.monitor_circuit_readback_v0")
@@ -249,9 +261,9 @@ def bounded_file(path, maximum):
         return raw
 
 
-def run_probe(forge_root, archivist_root, output, *, registry=None):
+def run_probe(forge_root, archivist_root, output, *, registry=None, profile=None):
     """Execute a single fixed-input local probe; exclusive output prevents replay writes."""
-    monitor = monitor_module()
+    monitor = monitor_module(profile)
     selected = {path: locked_source(archivist_root, path, blob)
                 for path, blob in ARCHIVIST_FILES.items()}
     # Load the trusted worker controller only; this import does not invoke the callable.
@@ -322,6 +334,8 @@ def run_probe(forge_root, archivist_root, output, *, registry=None):
                   for key, value in monitor.PHASE_FIELDS.items()}
     binding = {key: assignment[key] for key in ("assignment_id", "assignment_version", "destination_reference")}
     binding.update(activation_id=activation_id, participant_id=returned["participant_id"])
+    if profile is not None:
+        observation["monitor_profile_sha256"] = MONITOR_PROFILE_SHA256
     documents = {
         "assignment.json": assignment, "mapping.json": expected_mapping(), "invocation.json": invocation,
         "input.json": {"text": TEXT, "header": HEADER, "registry_entry": context_registry},
@@ -353,9 +367,9 @@ def run_probe(forge_root, archivist_root, output, *, registry=None):
             "expected_manifest_sha256": sha256(manifest), "institutional_effect": "none"}
 
 
-def readback(bundle, expected_manifest_sha256, expected_assignment_id, expected_request_id):
+def readback(bundle, expected_manifest_sha256, expected_assignment_id, expected_request_id, *, profile=None):
     """Read retained bytes using an anchor supplied separately from those bytes."""
-    monitor = monitor_module()
+    monitor = monitor_module(profile)
     require(re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha256 or "") is not None,
             "missing_external_anchor")
     require(bool(expected_assignment_id) and bool(expected_request_id), "missing_expected_identity")
@@ -378,6 +392,9 @@ def readback(bundle, expected_manifest_sha256, expected_assignment_id, expected_
     def read(name):
         return json.loads(raw[name])
     assigned, observation = read("assignment.json"), read("observer.json")
+    expected_profile = {} if profile is None else {"monitor_profile_sha256": MONITOR_PROFILE_SHA256}
+    actual_profile = {key: observation[key] for key in ("monitor_profile_sha256",) if key in observation}
+    require(actual_profile == expected_profile, "monitor_profile_binding_changed")
     require(re.fullmatch(r"local-chassis-[0-9a-f]{32}", expected_assignment_id) is not None and
             expected_request_id == expected_assignment_id + ":request", "invalid_expected_identity")
     require(assigned["assignment_id"] == observation["assignment_id"] == expected_assignment_id,
@@ -507,13 +524,16 @@ def main():
     verify.add_argument("--manifest-sha256", required=True)
     verify.add_argument("--assignment-id", required=True)
     verify.add_argument("--request-id", required=True)
+    for command in (run, verify):
+        command.add_argument("--monitor-profile", choices=(MONITOR_PROFILE,))
     args = parser.parse_args()
     try:
         if args.command == "run":
-            report = run_probe(args.forge_root, args.archivist_root, args.output)
+            report = run_probe(args.forge_root, args.archivist_root, args.output, profile=args.monitor_profile)
             status = 0 if report["outcome"] == "completed" else 1
         else:
-            report = readback(args.bundle, args.manifest_sha256, args.assignment_id, args.request_id)
+            report = readback(args.bundle, args.manifest_sha256, args.assignment_id, args.request_id,
+                              profile=args.monitor_profile)
             status = 0
         print(json.dumps(report, indent=2, sort_keys=True))
         return status

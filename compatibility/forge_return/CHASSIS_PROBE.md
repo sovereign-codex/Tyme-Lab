@@ -178,3 +178,20 @@ handling, and actual monitor/Office return remain separate work. Reuse the
 existing Archivist real-inference handoff and AVOT-engine probe when model
 inference is the objective. No file belongs in an `incoming/` directory as part
 of this probe: that would trigger a different, live ingestion path.
+
+## Integrated monitor profile
+
+The reconciliation with main adds the explicit `forge-chassis/012` monitor
+profile. Supply `--monitor-profile forge-chassis/012` on both `run` and
+`readback`, and on `chassis_cases.py`, when using the integrated checkout.
+The profile pins the inherited monitor checker, its date-time validator,
+schemas and original test source. The controller verifies the profile digest
+and binds it in the retained observer record. Keep the run anchor outside the
+bundle and use the same profile in the separate readback process.
+
+The default path keeps the historical monitor lock. Use the original PR #65
+checkout for historical readback. The original lock, #64 compatibility
+profiles and frozen report keep their exact historical bytes. The integrated
+profile still returns `blocked_authorization` with `packet_consistency:
+not_checked` and `institutional_effect: none`. The worker runs the same
+two pinned Archivist sources and the same synthetic fixture.
