@@ -44,8 +44,14 @@ jobs:
         run: |
           timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/forge-compatibility/requirements.txt
           python -m pip check
+      - name: Run all 15 required lineage controls and validate execution evidence
+        run: |
+          set -o pipefail
+          records="$RUNNER_TEMP/archivist-lineage-012d.jsonl"
+          timeout 180s python -B .github/ci/archivist-chassis/lineage_controls_012d.py --expect-head "$HEAD_SHA" | tee "$records"
+          timeout 30s python -B .github/ci/archivist-chassis/lineage_controls_012d.py --expect-head "$HEAD_SHA" --check "$records"
       - name: Verify sealed lineage, chassis, cleanup, custody archive and Forge replay
-        run: timeout 600s python -B .github/ci/archivist-chassis/assure_012b.py --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
+        run: timeout 600s python -B .github/ci/archivist-chassis/assure_012d.py --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
 
   laboratory:
     if: github.event.pull_request.number == 65 && github.event.pull_request.head.repo.full_name == github.repository
@@ -62,7 +68,7 @@ jobs:
           python-version: '3.12.14'
           architecture: x64
       - name: Verify the sealed head and GitHub test-merge
-        run: timeout 120s python -B .github/ci/archivist-chassis/assure_012b.py --lineage-only --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
+        run: timeout 120s python -B .github/ci/archivist-chassis/assure_012d.py --lineage-only --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
       - name: Install hashed Laboratory dependencies and Chromium
         run: |
           timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/laboratory/requirements.txt

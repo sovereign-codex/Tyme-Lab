@@ -246,17 +246,7 @@ def replay_custody(work, checkout, records):
            "retained_bytes_unchanged": True})
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expect-head", required=True)
-    parser.add_argument("--event-base-ref", required=True)
-    parser.add_argument("--event-base", required=True)
-    parser.add_argument("--event-merge", required=True)
-    parser.add_argument("--lineage-only", action="store_true")
-    args = parser.parse_args()
-    attest(args.expect_head, args.event_base_ref, args.event_base, args.event_merge)
-    if args.lineage_only:
-        return
+def execute_assurance():
     with TemporaryDirectory(prefix="archivist-assurance-012b-") as directory:
         work = Path(directory)
         original.command(ROOT, CI / "cleanup_cases.py", timeout=25)
@@ -273,6 +263,19 @@ def main():
         sealed = original.fetch(work, "sealed64", "Tyme-Lab", original.SEALED)
         original.command(sealed, ".github/ci/forge-compatibility/verify.py", "--expect-head", original.SEALED, timeout=420)
         original.candidate_forge(historical, forge)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expect-head", required=True)
+    parser.add_argument("--event-base-ref", required=True)
+    parser.add_argument("--event-base", required=True)
+    parser.add_argument("--event-merge", required=True)
+    parser.add_argument("--lineage-only", action="store_true")
+    args = parser.parse_args()
+    attest(args.expect_head, args.event_base_ref, args.event_base, args.event_merge)
+    if not args.lineage_only:
+        execute_assurance()
 
 
 if __name__ == "__main__":
