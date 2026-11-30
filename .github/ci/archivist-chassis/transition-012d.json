@@ -1,0 +1,12 @@
+{
+  "historical_parent": "617d09338f7cdd3a3cc8434188d44f8a919a7099",
+  "prepared_commit": "0644e13ce1b8736c938784685d868f7f36559479",
+  "prepared_tree": "242f0c47e60950de3c39c66894f85e1ca88ab56b",
+  "reviewed_blobs": {
+    ".github/ci/archivist-chassis/assure_012b.py": "0001384d3908d6464a5403c970dde6b663dbeb38",
+    ".github/ci/archivist-chassis/assure_012d.py": "b5410147879d2f9833d242fd4c919f2ef264693a",
+    ".github/ci/archivist-chassis/lineage_controls_012d.py": "dff44b9bbd1aeac64fa33b9dbb86183e808e45be",
+    ".github/workflows/archivist-chassis-probe-tests.yml": "c7a37132e1d4f8a11932246b334df62f970a4a48"
+  },
+  "version": "archivist-assurance/012d"
+}

@@ -1,0 +1,82 @@
+name: Bounded Archivist chassis assurance
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - 'compatibility/forge_return/chassis*'
+      - 'compatibility/forge_return/chassis_profiles/**'
+      - '.github/ci/archivist-chassis/**'
+      - '.github/workflows/archivist-chassis-probe-tests.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  BASE_REF: ${{ github.event.pull_request.base.ref }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  EVENT_MERGE_SHA: ${{ github.sha }}
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONOPTIMIZE: ''
+  NOTION_API_TOKEN: ''
+
+jobs:
+  chassis-and-forge:
+    if: github.event.pull_request.number == 65 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.14'
+          architecture: x64
+      - name: Install hashed Forge test dependencies
+        run: |
+          timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/forge-compatibility/requirements.txt
+          python -m pip check
+      - name: Run all 15 required lineage controls and validate execution evidence
+        run: |
+          set -o pipefail
+          records="$RUNNER_TEMP/archivist-lineage-012d.jsonl"
+          timeout 180s python -B .github/ci/archivist-chassis/lineage_controls_012d.py --expect-head "$HEAD_SHA" | tee "$records"
+          timeout 30s python -B .github/ci/archivist-chassis/lineage_controls_012d.py --expect-head "$HEAD_SHA" --check "$records"
+      - name: Verify sealed lineage, chassis, cleanup, custody archive and Forge replay
+        run: timeout 600s python -B .github/ci/archivist-chassis/assure_012d.py --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
+
+  laboratory:
+    if: github.event.pull_request.number == 65 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.14'
+          architecture: x64
+      - name: Verify the sealed head and GitHub test-merge
+        run: timeout 120s python -B .github/ci/archivist-chassis/assure_012d.py --lineage-only --expect-head "$HEAD_SHA" --event-base-ref "$BASE_REF" --event-base "$BASE_SHA" --event-merge "$EVENT_MERGE_SHA"
+      - name: Install hashed Laboratory dependencies and Chromium
+        run: |
+          timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/laboratory/requirements.txt
+          python -m pip check
+          timeout 300s python -m playwright install --with-deps chromium
+      - name: Run Python regression with inherited synthetic Notion coverage
+        run: timeout 180s python -B .github/ci/laboratory/python_regression.py
+      - name: Run bounded Chromium and mock session checks
+        run: timeout 90s python -B .github/ci/laboratory/browser.py "$HEAD_SHA"
+      - name: Verify fail-closed CMS
+        run: timeout 90s python -B .github/ci/laboratory/cms_browser.py "$HEAD_SHA"

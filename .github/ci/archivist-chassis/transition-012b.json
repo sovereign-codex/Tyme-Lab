@@ -1,0 +1,12 @@
+{
+  "prepared_commit": "30763f0f218903d1502e398913610e1bc6093601",
+  "prepared_tree": "4d4ff454355e57a98c17339f65a943b49a1b11a9",
+  "published_parent": "218bf3c136366f8add6c5e9e5ed74ab065b2fea9",
+  "reviewed_blobs": {
+    ".github/ci/archivist-chassis/archive-012b.json": "dcbabeb94aaa6f9bec09fead32ed83d189b94e2f",
+    ".github/ci/archivist-chassis/assure_012b.py": "9a8a6de99be2e6f423a2bc277ed0e572c4c9b56d",
+    ".github/ci/archivist-chassis/cleanup_cases.py": "a0504d9157090af72f03f01a97de0aff82251236",
+    ".github/workflows/archivist-chassis-probe-tests.yml": "4eb642b929cf2614cb3d47d0f84bd024b0ede8a7"
+  },
+  "version": "archivist-assurance/012b"
+}
