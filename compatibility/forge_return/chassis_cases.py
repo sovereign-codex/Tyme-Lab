@@ -14,7 +14,15 @@ from unittest.mock import patch
 import chassis_probe as probe
 from chassis_boundary import SOURCE_SHA256, verify_controls
 
-FORGE = ARCHIVIST = None
+FORGE = ARCHIVIST = PROFILE = None
+
+
+def execute_probe(*args, **kwargs):
+    return probe.run_probe(*args, profile=PROFILE, **kwargs)
+
+
+def read_probe(*args):
+    return probe.readback(*args, profile=PROFILE)
 
 
 class ChassisProbeCases(unittest.TestCase):
@@ -24,7 +32,7 @@ class ChassisProbeCases(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.root = Path(cls.temp.name)
         cls.baseline = cls.root / "baseline"
-        cls.anchor = probe.run_probe(FORGE, ARCHIVIST, cls.baseline)
+        cls.anchor = execute_probe(FORGE, ARCHIVIST, cls.baseline)
         if cls.anchor["outcome"] != "completed":
             raise AssertionError((cls.baseline / "worker.stdout.json").read_text())
 
@@ -53,7 +61,7 @@ class ChassisProbeCases(unittest.TestCase):
         return probe.sha256((self.base / "file-manifest.json").read_bytes())
 
     def check(self, digest=None, assignment=None, request=None):
-        return probe.readback(self.base, digest or self.anchor["expected_manifest_sha256"],
+        return read_probe(self.base, digest or self.anchor["expected_manifest_sha256"],
                               assignment or self.anchor["expected_assignment_id"],
                               request or self.anchor["expected_request_id"])
 
@@ -77,6 +85,8 @@ class ChassisProbeCases(unittest.TestCase):
                    "--bundle", str(self.base), "--manifest-sha256", self.anchor["expected_manifest_sha256"],
                    "--assignment-id", self.anchor["expected_assignment_id"],
                    "--request-id", self.anchor["expected_request_id"]]
+        if PROFILE is not None:
+            command.extend(("--monitor-profile", PROFILE))
         result = subprocess.run(command, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
@@ -97,7 +107,7 @@ class ChassisProbeCases(unittest.TestCase):
         target = Path(self.temp.name) / "must-not-exist"
         with patch.object(probe, "supervise", side_effect=AssertionError("worker must not start")):
             with self.assertRaises(probe.ProbeError) as caught:
-                probe.run_probe(FORGE, fake, target)
+                execute_probe(FORGE, fake, target)
         self.assertEqual(caught.exception.code, "source_drift")
         self.assertFalse(target.exists())
 
@@ -105,7 +115,7 @@ class ChassisProbeCases(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.base.iterdir()}
         with patch.object(probe, "supervise", side_effect=AssertionError("redispatch")):
             with self.assertRaises(probe.ProbeError) as caught:
-                probe.run_probe(FORGE, ARCHIVIST, self.base)
+                execute_probe(FORGE, ARCHIVIST, self.base)
         self.assertEqual(caught.exception.code, "output_exists")
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.base.iterdir()})
 
@@ -172,7 +182,7 @@ class ChassisProbeCases(unittest.TestCase):
 
     def test_missing_anchor_missing_file_and_symlink_fail(self):
         with self.assertRaises(probe.ProbeError) as caught:
-            probe.readback(self.base, "", self.anchor["expected_assignment_id"], self.anchor["expected_request_id"])
+            read_probe(self.base, "", self.anchor["expected_assignment_id"], self.anchor["expected_request_id"])
         self.assertEqual(caught.exception.code, "missing_external_anchor")
         (self.base / "input.json").unlink()
         self.reject("unsafe_or_missing_path")
@@ -205,7 +215,7 @@ class ChassisProbeCases(unittest.TestCase):
 
     def test_refusal_is_retained_without_false_completion(self):
         target = Path(self.temp.name) / "refusal"
-        anchor = probe.run_probe(FORGE, ARCHIVIST, target,
+        anchor = execute_probe(FORGE, ARCHIVIST, target,
                                  registry={**probe.REGISTRY, "lifecycle_state": "S6"})
         self.assertEqual(anchor["outcome"], "failed")
         worker = json.loads((target / "worker.stdout.json").read_bytes())
@@ -214,7 +224,7 @@ class ChassisProbeCases(unittest.TestCase):
         self.assertFalse(worker["invocation_completed"])
         self.assertEqual(json.loads((target / "evidence-return.json").read_bytes())["result"], "failed")
         with self.assertRaises(probe.ProbeError):
-            probe.readback(target, anchor["expected_manifest_sha256"], anchor["expected_assignment_id"], anchor["expected_request_id"])
+            read_probe(target, anchor["expected_manifest_sha256"], anchor["expected_assignment_id"], anchor["expected_request_id"])
 
     def test_parent_enforces_time_output_and_retains_spawn_failure(self):
         timeout = probe.supervise([sys.executable, "-I", "-S", "-c", "import time; time.sleep(2)"],
@@ -234,6 +244,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--forge-root", type=Path, required=True)
     parser.add_argument("--archivist-root", type=Path, required=True)
+    parser.add_argument("--monitor-profile", choices=(probe.MONITOR_PROFILE,))
     args = parser.parse_args()
+    PROFILE = args.monitor_profile
     FORGE, ARCHIVIST = args.forge_root.resolve(), args.archivist_root.resolve()
     unittest.main(argv=[sys.argv[0]], verbosity=2)

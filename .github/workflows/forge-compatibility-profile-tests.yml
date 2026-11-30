@@ -1,0 +1,92 @@
+name: Forge Compatibility Profile Tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - 'compatibility/forge_return/**'
+      - '.github/ci/forge-compatibility/**'
+      - '.github/ci/forge-integration/**'
+      - '.github/workflows/forge-compatibility-profile-tests.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  TEST_MERGE_SHA: ${{ github.sha }}
+  SEALED_HEAD: adca86743646dac0cfb3c10a5c147bea92825dfe
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONOPTIMIZE: ''
+  PYTHONDONTWRITEBYTECODE: '1'
+  NOTION_API_TOKEN: ''
+
+jobs:
+  verify-pr64:
+    if: github.event.pull_request.number == 64 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.14'
+          architecture: x64
+      - name: Install pinned Forge test dependencies
+        run: |
+          timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/forge-compatibility/requirements.txt
+          python -m pip check
+      - name: Run the original sealed verifier at its original head
+        if: env.HEAD_SHA == env.SEALED_HEAD
+        run: timeout 420s python -B .github/ci/forge-compatibility/verify.py --expect-head "$HEAD_SHA"
+      - name: Verify the reconciliation, CI correction and event test merge
+        if: env.HEAD_SHA != env.SEALED_HEAD
+        run: |
+          [[ "$TEST_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          timeout 120s git -c credential.helper= -c core.askPass= fetch --no-tags --no-recurse-submodules https://github.com/sovereign-codex/Tyme-Lab.git "$TEST_MERGE_SHA"
+          timeout 100s python -B .github/ci/forge-integration/010a/lineage.py --expect-head "$HEAD_SHA" --event-base "$BASE_SHA" --test-merge "$TEST_MERGE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run seven integration lineage rejection controls
+        if: env.HEAD_SHA != env.SEALED_HEAD
+        run: timeout 120s python -B .github/ci/forge-integration/010a/controls.py --expect-head "$HEAD_SHA"
+      - name: Replay sealed history and validate the exact reconciled candidate
+        if: env.HEAD_SHA != env.SEALED_HEAD
+        run: timeout 540s python -B .github/ci/forge-integration/010a/replay.py --expect-head "$HEAD_SHA"
+
+  laboratory-and-notion:
+    if: github.event.pull_request.number == 64 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha != 'adca86743646dac0cfb3c10a5c147bea92825dfe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.14'
+          architecture: x64
+      - name: Attest the exact local test checkout
+        run: timeout 90s python -B .github/ci/forge-integration/010a/lineage.py --expect-head "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Laboratory test dependencies and Chromium
+        run: |
+          timeout 180s python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --no-deps --require-hashes -r .github/ci/laboratory/requirements.txt
+          python -m pip check
+          timeout 300s python -m playwright install --with-deps chromium
+      - name: Run the full offline Python regression suite
+        run: timeout 180s python -B .github/ci/laboratory/python_regression.py
+      - name: Replay native and acquisition Notion fixture groups
+        run: timeout 150s python -B .github/ci/forge-integration/010a/notion.py --expect-head "$HEAD_SHA"
+      - name: Verify Chromium initialization and mock session behavior
+        run: timeout 90s python -B .github/ci/laboratory/browser.py "$HEAD_SHA"
+      - name: Verify fail-closed CMS behavior
+        run: timeout 90s python -B .github/ci/laboratory/cms_browser.py "$HEAD_SHA"

@@ -29,3 +29,15 @@ read-only adapter checks caller-held identities and digests, retrieves the
 fixed file set through an injected reader, and reuses the original semantic
 readback. Saved-response replay is explicitly labelled as replay. Repository
 retrieval evidence remains separate from institutional acceptance.
+
+The custody instructions record the historical verifier. From the integrated
+checkout, use the versioned replay command to read the original evidence with
+that verifier and the caller-held identities. This path reconstructs the
+saved responses from pinned Git objects and checks the saved snapshot digest.
+
+```sh
+python -B .github/ci/archivist-custody/014/verify.py --expect-head "$(git rev-parse HEAD)" --custody-only
+```
+
+The replay checks an existing run in a separate process. The integrated
+`forge-chassis/012` profile remains the path for new synthetic chassis tests.
