@@ -21,10 +21,15 @@ PR66 = inherited.PR66
 BASELINE = "1938343e2ae3fac154ffacfaa707d700b0c7a5f6"
 RECONCILIATION = "5969f8aa5c4039ba911e180658df6e242a6d7232"
 RECONCILIATION_TREE = "2b4c91f48d0fcc19d3430cbb1e42935ca66b8dc1"
+REVIEWED_014 = "7dc0b7456bd74cae4afa64f1beadfccb34099f90"
+REVIEWED_014_TREE = "b73c52e00f62974b310f3f59867c4367e02d19a5"
 PR65 = "25b28b393d83d041a00abba36cfd1154fd2f654e"
 BASES = {"main": BASELINE, "review/forge-chassis-probe-20261125": PR65}
 LANE = Path(".github/ci/archivist-custody/014")
 CI_PATHS = {str(LANE / "verify.py"): "A", ".github/workflows/archivist-custody-tests.yml": "A"}
+PAGES_CONFIG = "_config.yml"
+PUBLICATION_PATHS = {str(LANE / "verify.py"): "M", PAGES_CONFIG: "A"}
+PAGES_EXCLUDED = ("compatibility/forge_return/custody/", "compatibility/forge_return/retained/")
 README = str(COMPAT / "README.md")
 SEALED_README = "238e5156fa0125a3b0225a2074d0668a285222d9"
 REVIEWED_README = "a932af72654c6aaead9a38fcd5b1b49dfb14e943"
@@ -61,17 +66,26 @@ def attest(head, base_ref=None, base=None, test_merge=None, *, allow_integrated_
     REQUIRE(not GIT(ROOT, "status", "--porcelain=v1", "--untracked-files=all"), "Dirty custody checkout")
     REQUIRE(inherited.commit_identity(RECONCILIATION) == [RECONCILIATION, RECONCILIATION_TREE, PR66, BASELINE],
             "Custody reconciliation identity mismatch")
+    REQUIRE(inherited.commit_identity(REVIEWED_014) == [REVIEWED_014, REVIEWED_014_TREE, RECONCILIATION],
+            "Reviewed custody CI identity mismatch")
     _, tree, *parents = inherited.commit_identity(head)
     candidate = head
     if allow_integrated_replay and len(parents) == 2:
         integration_base, candidate = parents
         REQUIRE(integration_base == BASELINE, "Wrong historical replay integration base")
     _, candidate_tree, *candidate_parents = inherited.commit_identity(candidate)
-    REQUIRE(candidate_parents == [RECONCILIATION] and candidate_tree == tree, "Wrong custody CI candidate lineage or tree")
-    changed_blobs = inherited.exact_git_delta(RECONCILIATION, candidate, CI_PATHS)
+    REQUIRE(candidate_parents == [REVIEWED_014] and candidate_tree == tree,
+            "Wrong publication-boundary candidate lineage or tree")
+    inherited_blobs = inherited.exact_git_delta(RECONCILIATION, REVIEWED_014, CI_PATHS)
+    changed_blobs = inherited.exact_git_delta(REVIEWED_014, candidate, PUBLICATION_PATHS)
+    expected_config = ("exclude:\n" + "".join(f"  - {path}\n" for path in PAGES_EXCLUDED)).encode()
+    REQUIRE((ROOT / PAGES_CONFIG).read_bytes() == expected_config, "Unexpected Pages exclusion configuration")
     receipt = {"profile": "custody-replay/014", "head": head, "tree": tree, "ordered_parents": parents,
                "reviewed_ci_candidate": candidate,
-               "reconciliation_parents": [PR66, BASELINE], "ci_blobs": changed_blobs}
+               "reconciliation_parents": [PR66, BASELINE], "ci_blobs": inherited_blobs,
+               "publication_boundary": {"preserved_014": REVIEWED_014, "changed_blobs": changed_blobs,
+                                        "pages_only_exclusions": list(PAGES_EXCLUDED),
+                                        "artifact_build_verified_by_this_attestation": False}}
     if base_ref is not None:
         REQUIRE(BASES.get(base_ref) == base and base is not None, "Unapproved custody event base")
         REQUIRE(GIT(ROOT, "merge-base", base, head) == base, "Event base is outside custody lineage")
